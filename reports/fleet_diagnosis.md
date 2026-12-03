@@ -1,17 +1,17 @@
-## IoT Fleet Diagnosis
+## IoT Fleet Anomaly Diagnosis
 
-**Specs (IRF540N):** Max Vds 100V (ringing <85V), Max Temp 85C.
+**Critical Overvoltage (Vds > 100V):**
+- NODE-02: 108.5V, 94.8°C
+- NODE-07: 115.0V, 91.0°C
+- NODE-11: 105.0V, 96.0°C
+*Action: Immediate isolation. Exceeds IRF540N 100V max and 85V ringing limit.*
 
-**Critical Overvoltage & Thermal:**
-- NODE-02: Vds 108.5V, Temp 94.8C
-- NODE-07: Vds 115.0V, Temp 91.0C
-- NODE-11: Vds 105.0V, Temp 96.0C
+**Thermal Anomalies (Temp > 85°C):**
+- NODE-06: 86.5°C (Overheating)
+- NODE-02, 07, 11: Also exceed thermal limits due to overvoltage.
 
-**Thermal Only:**
-- NODE-06: Temp 86.5C
-- NODE-10: Temp 82.0C (Note: 82C is below 85C limit, but flagged as overheating_warning in telemetry. Re-evaluating: 82 < 85, so strictly within spec, but telemetry flags it. I will include it as a warning.)
-
-**Brownout:**
-- NODE-04, NODE-08, NODE-12: Low bus voltage (11.2V, 10.5V, 12.0V).
-
-**Action:** Investigate power supply stability for brownout nodes. Check TVS clamps and gate drive for overvoltage nodes.
+**Brownout (Bus < 18V):**
+- NODE-04: 11.2V
+- NODE-08: 10.5V
+- NODE-12: 12.0V
+*Action: Check power supply integrity and cabling.*
