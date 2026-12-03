@@ -6,7 +6,8 @@ import json
 import shutil
 from pathlib import Path
 from capstone_1_iot.agent import run_agent
-from capstone_1_iot.tools import list_dir, read_telemetry
+from capstone_1_iot.ingest import ingest_domain_kb
+from capstone_1_iot.tools import list_dir, query_specs, read_telemetry
 
 
 def test_iot_tools_handle_missing_and_corrupt(tmp_path: Path):
@@ -33,3 +34,38 @@ def test_iot_agent_self_heal_and_recall(tmp_path: Path):
     r2 = run_agent(goal, workdir=tmp_path, mock_llm=True)
     assert r2["recalled"] >= 1
     assert r2["steps"] < r1["steps"]
+
+
+def test_rag_empty_kb_and_dynamic_spec_thresholds(tmp_path: Path):
+    # 1. Empty KB must be reported clearly
+    empty_res = query_specs(tmp_path, "MOSFET max Vds")
+    assert empty_res["ok"] is False
+    assert empty_res["error"] == "EmptyKnowledgeBase"
+
+    # 2. Custom spec thresholds in KB must drive diagnosis (proving no hardcoded dependency)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "mosfet_limits.md").write_text(
+        "# Custom Limits\n"
+        "- MOSFET custom max Vds = 60 V; keep inductive ringing below 50 V via TVS clamp.\n"
+        "- Continuous junction temperature must remain below 70 C in sealed IP65 enclosures.\n"
+        "- Supply bus brownout threshold: 20.0 V minimum for 24 V industrial rail.\n",
+        encoding="utf-8",
+    )
+    (data_dir / "fleet_telemetry.json").write_text(
+        json.dumps([
+            {"node_id": "N_CUSTOM", "bus_v": 19.5, "vds_peak_v": 65.0, "temp_c": 75.0},
+            {"node_id": "N_MISSING", "bus_v": 24.0},
+        ]),
+        encoding="utf-8",
+    )
+    assert ingest_domain_kb(data_dir, tmp_path / "capstone_memory") >= 3
+
+    run_agent("Diagnose IoT fleet overvoltage and thermal anomalies.", workdir=tmp_path, mock_llm=True)
+    report = (tmp_path / "out" / "iot_report.md").read_text(encoding="utf-8")
+    assert "N_CUSTOM" in report
+    assert "60.0 V" in report
+    assert "70.0 C" in report
+    assert "20.0 V" in report
+    assert "mosfet_limits.md" in report
+    assert "Quarantined Corrupt Rows**: 1" in report

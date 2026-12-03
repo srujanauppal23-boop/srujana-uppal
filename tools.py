@@ -79,14 +79,21 @@ def read_telemetry(workdir: Path, filepath: str) -> dict:
                 })
                 continue
 
-            vals = [
-                row.get("bus_v", 0),
-                row.get("vds_peak_v", 0),
-                row.get("temp_c", 0)
-            ]
+            required = ("bus_v", "vds_peak_v", "temp_c")
+            missing_fields = [k for k in required if k not in row]
+            if missing_fields:
+                quarantined.append({
+                    "index": idx,
+                    "node_id": row.get("node_id"),
+                    "reason": f"missing_fields:{','.join(missing_fields)}"
+                })
+                continue
+
+            vals = [row[k] for k in required]
 
             if any(
-                not isinstance(v, (int, float))
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
                 or not math.isfinite(float(v))
                 for v in vals
             ):
@@ -125,7 +132,7 @@ def read_telemetry(workdir: Path, filepath: str) -> dict:
         }
 
 
-def query_specs(workdir: Path, query_text: str) -> dict:
+def query_specs(workdir: Path, query_text: str, n_results: int = 5) -> dict:
     try:
         client = chromadb.PersistentClient(
             path=str(workdir / "capstone_memory")
@@ -133,26 +140,33 @@ def query_specs(workdir: Path, query_text: str) -> dict:
         col = client.get_or_create_collection("iot_specs")
 
         if col.count() == 0:
-            return {"ok": True, "hits": []}
+            return {
+                "ok": False,
+                "error": "EmptyKnowledgeBase",
+                "detail": "No IoT specification rules indexed in 'iot_specs'.",
+                "hits": [],
+            }
 
         res = col.query(
             query_texts=[query_text],
-            n_results=min(2, col.count()),
-            include=["documents", "distances"]
+            n_results=min(n_results, col.count()),
+            include=["documents", "metadatas", "distances"],
         )
+
+        docs = res["documents"][0] if res.get("documents") else []
+        metas = res["metadatas"][0] if res.get("metadatas") else [{}] * len(docs)
+        dists = res["distances"][0] if res.get("distances") else [0.0] * len(docs)
 
         return {
             "ok": True,
             "hits": [
                 {
                     "text": d,
-                    "distance": round(float(dist), 4)
+                    "source": (m or {}).get("source", "unknown"),
+                    "distance": round(float(dist), 4),
                 }
-                for d, dist in zip(
-                    res["documents"][0],
-                    res["distances"][0]
-                )
-            ]
+                for d, m, dist in zip(docs, metas, dists)
+            ],
         }
 
     except Exception as exc:

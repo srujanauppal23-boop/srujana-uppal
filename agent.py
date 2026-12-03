@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -174,12 +175,43 @@ def _mock_decide(
 
     if not any(r["tool"] == "query_specs" for r in trace):
         return {
-            "thought": "Check MOSFET Vds and thermal limits from domain specifications.",
+            "thought": "Check MOSFET Vds, thermal, and brownout limits from domain specifications.",
             "tool": "query_specs",
             "args": {
-                "query_text": "MOSFET max Vds and enclosure temperature"
+                "query_text": "MOSFET max Vds, enclosure temperature, and supply bus brownout"
             }
         }
+
+    spec_step = next(
+        (r["observation"] for r in reversed(trace) if r["tool"] == "query_specs"),
+        {}
+    )
+    spec_hits = spec_step.get("hits", []) if spec_step.get("ok") else []
+
+    # Parse thresholds from retrieved specs; use documented safe fallbacks if RAG unavailable
+    vds_max, vds_clamp, temp_max, bus_min = 100.0, 85.0, 85.0, 18.0
+    sources, evidence = [], []
+    for hit in spec_hits:
+        text = hit.get("text", "")
+        src = hit.get("source", "unknown")
+        if src not in sources:
+            sources.append(src)
+        evidence.append(f"- {text} *(source: `{src}`)*")
+        if m := re.search(r"max\s+Vds\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*V", text, re.I):
+            vds_max = float(m.group(1))
+        if m := re.search(r"ringing\s+below\s*([0-9]+(?:\.[0-9]+)?)\s*V", text, re.I):
+            vds_clamp = float(m.group(1))
+        if m := re.search(r"temperature\s+must\s+remain\s+below\s*([0-9]+(?:\.[0-9]+)?)\s*C", text, re.I):
+            temp_max = float(m.group(1))
+        if m := re.search(r"brownout\s+threshold:\s*([0-9]+(?:\.[0-9]+)?)\s*V", text, re.I):
+            bus_min = float(m.group(1))
+
+    rag_used = len(spec_hits) > 0
+    rag_summary = (
+        f"Retrieved {len(spec_hits)} rule(s) from {', '.join(sources)}"
+        if rag_used
+        else "RAG retrieval unavailable — used documented safe fallback thresholds (100V Vds, 85V clamp, 85C temp, 18V bus)"
+    )
 
     fault_details = []
 
@@ -191,16 +223,16 @@ def _mock_decide(
         temp = record.get("temp_c", 0)
         bus = record.get("bus_v", 24)
 
-        if vds > 100:
-            issues.append(f"CRITICAL overvoltage: {vds} V")
-        elif vds > 85:
-            issues.append(f"Voltage warning: {vds} V")
+        if vds > vds_max:
+            issues.append(f"CRITICAL overvoltage: {vds} V > {vds_max} V max Vds")
+        elif vds > vds_clamp:
+            issues.append(f"Voltage warning: {vds} V > {vds_clamp} V clamp")
 
-        if temp >= 85:
-            issues.append(f"Thermal warning: {temp} C")
+        if temp >= temp_max:
+            issues.append(f"Thermal warning: {temp} C >= {temp_max} C")
 
-        if bus < 18:
-            issues.append(f"Brownout warning: {bus} V")
+        if bus < bus_min:
+            issues.append(f"Brownout warning: {bus} V < {bus_min} V")
 
         if issues:
             fault_details.append(
@@ -211,9 +243,12 @@ def _mock_decide(
         "# IoT Fleet Fault Diagnosis Report\n\n"
         f"- **Valid Nodes Analyzed**: {len(records)}\n"
         f"- **Quarantined Corrupt Rows**: {len(quarantined)}\n"
+        f"- **Specification Source**: {rag_summary}\n"
         f"- **Fault Nodes Detected**: {len(fault_details)}\n\n"
         "## Detailed Diagnosis\n\n"
         + ("\n".join(fault_details) if fault_details else "No faults detected.")
+        + "\n\n## Specification Evidence\n\n"
+        + ("\n".join(evidence) if evidence else "- None (RAG unavailable; fallback limits applied).")
         + "\n"
     )
 
