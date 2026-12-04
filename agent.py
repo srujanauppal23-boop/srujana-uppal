@@ -43,8 +43,8 @@ def _llm_decide(goal: str, trace: list[dict], precedents: list[dict]) -> dict:
                 "content": (
                     "Output ONLY a single raw JSON object starting with '{' and ending with '}'. "
                     "Never write text outside JSON. "
-                    'Schema: {"thought": "...", "tool": "list_dir|read_telemetry|query_specs|write_report|FINAL_ANSWER", "args": {...}}. '
-                    "Tools: list_dir(directory), read_telemetry(filepath), query_specs(query_text), write_report(filepath, content), FINAL_ANSWER(). "
+                    'Schema: {"thought": "...", "tool": "list_dir|read_telemetry|query_specs|summarize_quarantine|write_report|FINAL_ANSWER", "args": {...}}. '
+                    "Tools: list_dir(directory), read_telemetry(filepath), query_specs(query_text), summarize_quarantine(quarantine_dir), write_report(filepath, content), FINAL_ANSWER(). "
                     "Use relative workspace paths and keep report under 150 words."
                 ),
             },

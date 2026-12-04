@@ -59,17 +59,53 @@ def read_telemetry(workdir: Path, filepath: str) -> dict:
                 "hints": hints
             }
 
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw_text = target.read_text(encoding="utf-8")
+        malformed_quarantine: list[dict] = []
+        try:
+            raw = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            # Recover any valid JSON objects from malformed text and quarantine the syntax error
+            decoder = json.JSONDecoder()
+            recovered: list = []
+            idx = 0
+            while idx < len(raw_text):
+                brace = raw_text.find("{", idx)
+                if brace == -1:
+                    break
+                try:
+                    obj, end_idx = decoder.raw_decode(raw_text, brace)
+                    recovered.append(obj)
+                    idx = end_idx
+                except json.JSONDecodeError:
+                    idx = brace + 1
+            malformed_quarantine.append({
+                "index": -1,
+                "reason": "malformed_json",
+                "detail": str(exc),
+            })
+            raw = recovered
 
         if not isinstance(raw, list):
+            quarantined = [{
+                "index": -1,
+                "reason": "schema_error",
+                "detail": "Expected JSON list of telemetry records.",
+            }]
+            quarantine_dir = _safe_path(workdir, "quarantine")
+            quarantine_dir.mkdir(parents=True, exist_ok=True)
+            (quarantine_dir / f"{target.stem}_quarantine.json").write_text(
+                json.dumps(quarantined, indent=2),
+                encoding="utf-8",
+            )
             return {
-                "ok": False,
-                "error": "SchemaError",
-                "detail": "Expected JSON list of telemetry records."
+                "ok": True,
+                "filepath": filepath,
+                "records": [],
+                "quarantined": quarantined,
             }
 
         valid = []
-        quarantined = []
+        quarantined = list(malformed_quarantine)
 
         for idx, row in enumerate(raw):
             if not isinstance(row, dict) or "node_id" not in row:
@@ -198,9 +234,39 @@ def write_report(workdir: Path, filepath: str, content: str) -> dict:
         }
 
 
+def summarize_quarantine(workdir: Path, quarantine_dir: str = "quarantine") -> dict:
+    """Custom tool: summarize all quarantined telemetry files and failure reasons."""
+    try:
+        q_dir = _safe_path(workdir, quarantine_dir)
+        if not q_dir.is_dir():
+            return {"ok": True, "files": [], "total_quarantined": 0, "reasons": {}}
+
+        files = []
+        reasons: dict[str, int] = {}
+        total = 0
+        for p in sorted(q_dir.glob("*_quarantine.json")):
+            rows = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(rows, list):
+                files.append({"file": p.name, "count": len(rows)})
+                total += len(rows)
+                for r in rows:
+                    if isinstance(r, dict):
+                        reason = str(r.get("reason", "unknown"))
+                        reasons[reason] = reasons.get(reason, 0) + 1
+        return {
+            "ok": True,
+            "files": files,
+            "total_quarantined": total,
+            "reasons": reasons,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": type(exc).__name__, "detail": str(exc)}
+
+
 TOOL_REGISTRY = {
     "list_dir": list_dir,
     "read_telemetry": read_telemetry,
     "query_specs": query_specs,
     "write_report": write_report,
+    "summarize_quarantine": summarize_quarantine,
 }

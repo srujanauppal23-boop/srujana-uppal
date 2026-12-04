@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from capstone_1_iot.agent import run_agent
 from capstone_1_iot.ingest import ingest_domain_kb
-from capstone_1_iot.tools import list_dir, query_specs, read_telemetry
+from capstone_1_iot.tools import TOOL_REGISTRY, list_dir, query_specs, read_telemetry, summarize_quarantine
 
 
 def test_iot_tools_handle_missing_and_corrupt(tmp_path: Path):
@@ -69,3 +69,26 @@ def test_rag_empty_kb_and_dynamic_spec_thresholds(tmp_path: Path):
     assert "20.0 V" in report
     assert "mosfet_limits.md" in report
     assert "Quarantined Corrupt Rows**: 1" in report
+
+
+def test_malformed_json_quarantine_and_custom_tool(tmp_path: Path):
+    assert "summarize_quarantine" in TOOL_REGISTRY
+    assert len(TOOL_REGISTRY) >= 5
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    # Malformed JSON syntax (missing closing bracket, extra trailing garbage) with 1 valid object inside
+    (data_dir / "broken.json").write_text(
+        '[{"node_id": "N_OK", "bus_v": 24.0, "vds_peak_v": 40.0, "temp_c": 45.0}, {broken_json',
+        encoding="utf-8",
+    )
+    res = read_telemetry(tmp_path, "data/broken.json")
+    assert res["ok"] is True
+    assert len(res["records"]) == 1
+    assert res["records"][0]["node_id"] == "N_OK"
+    assert any(q["reason"] == "malformed_json" for q in res["quarantined"])
+
+    summary = summarize_quarantine(tmp_path)
+    assert summary["ok"] is True
+    assert summary["total_quarantined"] >= 1
+    assert summary["reasons"]["malformed_json"] == 1
